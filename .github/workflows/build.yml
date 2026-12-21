@@ -1,9 +1,70 @@
-      - name: Set custom app icon
+name: Build APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle 8.5
+        uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: '8.5'
+
+      - name: Fix u04_main_p1 filename
         run: |
-          if [ -f "icon.png" ]; then
-            find app/src/main/res -name "ic_launcher*" -delete
-            mkdir -p app/src/main/res/mipmap-xxxhdpi
-            convert icon.png -trim +repage -resize 512x512 PNG32:app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
-            cp app/src/main/res/mipmap-xxxhdpi/ic_launcher.png app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png
+          if [ -f u04_main_p1.s ]; then
+            mv u04_main_p1.s u04_main_p1.sh
+            echo "Renamed u04_main_p1.s -> u04_main_p1.sh"
           fi
-          
+
+      - name: Run setup scripts
+        run: |
+          set -e
+          for f in \
+            u01_configs.sh \
+            u02_models.sh \
+            u03_input.sh \
+            u04_main_p1.sh \
+            u04_main_p2.sh \
+            u06_overlay_p1.sh \
+            u07_overlay_p2.sh \
+            u08_overlay_p3.sh
+          do
+            echo "=== Running $f ==="
+            if [ -f "$f" ]; then
+              bash "$f"
+            else
+              echo "Missing $f"
+              exit 1
+            fi
+          done
+
+      - name: Generate Gradle Wrapper
+        run: gradle wrapper
+
+      - name: Make gradlew executable
+        run: chmod +x ./gradlew
+
+      - name: Build Debug APK
+        run: ./gradlew assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-debug
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
