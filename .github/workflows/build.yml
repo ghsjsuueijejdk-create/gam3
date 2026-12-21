@@ -1,10 +1,9 @@
       - name: Set custom app icon
         run: |
-          IMG_FILE=$(ls *.png *.jpg *.jpeg *.webp 2>/dev/null | head -n 1)
-          if [ -n "$IMG_FILE" ]; then
+          if [ -f "icon.png" ]; then
             find app/src/main/res -name "ic_launcher*" -delete
             mkdir -p app/src/main/res/mipmap-xxxhdpi
-            cp "$IMG_FILE" app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
-            cp "$IMG_FILE" app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png
+            convert icon.png -trim +repage -resize 512x512 PNG32:app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
+            cp app/src/main/res/mipmap-xxxhdpi/ic_launcher.png app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png
           fi
           
