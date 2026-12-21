@@ -14,7 +14,7 @@ EOF
 
 cat << 'EOF' > app/src/main/aidl/com/example/gamepadmapper/IInputService.aidl
 package com.example.gamepadmapper;
-
+import com.example.gamepadmapper.IGamepadCallback
 interface IInputService {
     void injectTap(float x, float y) = 1;
     void pointerDown(int pointerId, float x, float y) = 2;
