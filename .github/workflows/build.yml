@@ -1,3 +1,34 @@
+name: Build APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: '8.5'
+
+      - name: Fix filename
+        run: if [ -f u04_main_p1.s ]; then mv u04_main_p1.s u04_main_p1.sh; fi
+
+      - name: Run scripts
+        run: |
+          bash update_part1.sh
+          bash update_part2.sh
+
       - name: Create missing resources
         run: |
           mkdir -p app/src/main/res/values app/src/main/res/drawable app/src/main/res/mipmap-anydpi-v26
@@ -7,37 +38,34 @@
           cat << 'EOF' > app/src/main/res/values/themes.xml
           <resources>
               <style name="Theme.GamepadMapper" parent="Theme.AppCompat.NoActionBar">
-                  <item name="colorPrimary">#C6FF00</item>
+                  <item name="colorPrimary">#00E5FF</item>
                   <item name="android:windowBackground">#0D0F14</item>
               </style>
           </resources>
           EOF
-
-          if [ -f icon.png ]; then
-            cp icon.png app/src/main/res/drawable/icon.png
-            cat << 'EOF' > app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
-          <?xml version="1.0" encoding="utf-8"?>
-          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-              <background android:drawable="@android:color/white"/>
-              <foreground>
-                  <inset android:drawable="@drawable/icon" android:inset="10dp"/>
-              </foreground>
-          </adaptive-icon>
-          EOF
-            cp app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml
-          else
-            cat << 'EOF' > app/src/main/res/drawable/ic_app.xml
+          cat << 'EOF' > app/src/main/res/drawable/ic_app.xml
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
               android:width="108dp" android:height="108dp"
               android:viewportWidth="108" android:viewportHeight="108">
-              <path android:fillColor="#C6FF00" android:pathData="M0,0h108v108h-108z"/>
+              <path android:fillColor="#00E5FF" android:pathData="M0,0h108v108h-108z"/>
           </vector>
           EOF
-            cat << 'EOF' > app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
+          cat << 'EOF' > app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
           <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
               <background android:drawable="@drawable/ic_app"/>
               <foreground android:drawable="@drawable/ic_app"/>
           </adaptive-icon>
           EOF
-            cp app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml
-          fi
+          cp app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml
+
+      - name: Build
+        run: |
+          gradle wrapper
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-debug
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
