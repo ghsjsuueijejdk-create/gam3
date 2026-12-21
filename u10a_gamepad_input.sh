@@ -11,11 +11,11 @@ interface IGamepadCallback {
     void onGamepadConnection(boolean connected, String name);
 }
 EOF
+
 cat << 'EOF' > app/src/main/aidl/com/example/gamepadmapper/IInputService.aidl
 package com.example.gamepadmapper;
 
 import com.example.gamepadmapper.IGamepadCallback;
-
 
 interface IInputService {
     void injectTap(float x, float y) = 1;
@@ -73,10 +73,13 @@ class InputUserService : IInputService.Stub() {
         if (monitorStarted) return
         monitorStarted = true
         Thread {
-            try {
-                readAxisRanges()
-                runGetEventLoop()
-            } catch (_: Exception) {}
+            while (monitorStarted) {
+                try {
+                    readAxisRanges()
+                    runGetEventLoop()
+                } catch (_: Exception) {}
+                try { Thread.sleep(1500) } catch (_: Exception) {}
+            }
         }.apply {
             name = "GamepadMonitor"
             isDaemon = true
@@ -92,7 +95,7 @@ class InputUserService : IInputService.Stub() {
             BufferedReader(InputStreamReader(p.inputStream)).useLines { lines ->
                 for (raw in lines) {
                     val line = raw.trim()
-                    if (raw.startsWith("add device")) {
+                    if (line.startsWith("add device")) {
                         dev = raw.substringAfterLast(" ").trim()
                         isPad = false
                     }
@@ -119,6 +122,7 @@ class InputUserService : IInputService.Stub() {
             BufferedReader(InputStreamReader(p.inputStream)).useLines { lines ->
                 for (raw in lines) parseLine(raw)
             }
+            p.waitFor()
         } catch (_: Exception) {}
     }
 
@@ -133,7 +137,7 @@ class InputUserService : IInputService.Stub() {
         val valStr = parts.getOrNull(2) ?: ""
 
         when (type) {
-            "EV_KEY" -> {
+            "EV_KEY", "0001" -> {
                 val token = keyToToken(code) ?: return
                 val pressed = when (valStr) {
                     "DOWN", "1", "00000001" -> true
@@ -142,17 +146,17 @@ class InputUserService : IInputService.Stub() {
                 }
                 try { gamepadCallback?.onKeyEvent(token, pressed) } catch (_: Exception) {}
             }
-            "EV_ABS" -> {
+            "EV_ABS", "0003" -> {
                 val v = parseNum(valStr) ?: return
                 when (code) {
-                    "ABS_X" -> sendStick("LX", dev, code, v)
-                    "ABS_Y" -> sendStick("LY", dev, code, v)
-                    "ABS_Z" -> sendStick("RX", dev, code, v)
-                    "ABS_RZ" -> sendStick("RY", dev, code, v)
-                    "ABS_GAS", "ABS_RTRIGGER" -> sendTrigger("R2", dev, code, v)
-                    "ABS_BRAKE", "ABS_LTRIGGER" -> sendTrigger("L2", dev, code, v)
-                    "ABS_HAT0X" -> sendAxis("HATX", v.toFloat())
-                    "ABS_HAT0Y" -> sendAxis("HATY", v.toFloat())
+                    "ABS_X", "0000" -> sendStick("LX", dev, "ABS_X", v)
+                    "ABS_Y", "0001" -> sendStick("LY", dev, "ABS_Y", v)
+                    "ABS_Z", "0002" -> sendStick("RX", dev, "ABS_Z", v)
+                    "ABS_RZ", "0005" -> sendStick("RY", dev, "ABS_RZ", v)
+                    "ABS_GAS", "ABS_RTRIGGER", "0009" -> sendTrigger("R2", dev, code, v)
+                    "ABS_BRAKE", "ABS_LTRIGGER", "000a" -> sendTrigger("L2", dev, code, v)
+                    "ABS_HAT0X", "0010" -> sendAxis("HATX", v.toFloat())
+                    "ABS_HAT0Y", "0011" -> sendAxis("HATY", v.toFloat())
                 }
             }
         }
@@ -192,23 +196,23 @@ class InputUserService : IInputService.Stub() {
     }
 
     private fun keyToToken(code: String): String? = when (code) {
-        "BTN_SOUTH", "BTN_A" -> "A"
-        "BTN_EAST", "BTN_B" -> "B"
-        "BTN_WEST", "BTN_X" -> "X"
-        "BTN_NORTH", "BTN_Y" -> "Y"
-        "BTN_TL" -> "L1"
-        "BTN_TR" -> "R1"
-        "BTN_TL2" -> "L2"
-        "BTN_TR2" -> "R2"
-        "BTN_THUMBL" -> "L3"
-        "BTN_THUMBR" -> "R3"
-        "BTN_START" -> "START"
-        "BTN_SELECT" -> "SELECT"
-        "BTN_DPAD_UP", "KEY_UP" -> "D-UP"
-        "BTN_DPAD_DOWN", "KEY_DOWN" -> "D-DOWN"
-        "BTN_DPAD_LEFT", "KEY_LEFT" -> "D-LEFT"
-        "BTN_DPAD_RIGHT", "KEY_RIGHT" -> "D-RIGHT"
-        else -> null
+        "BTN_SOUTH", "BTN_A", "BTN_GAMEPAD", "0130" -> "A"
+        "BTN_EAST", "BTN_B", "0131" -> "B"
+        "BTN_WEST", "BTN_X", "0133" -> "X"
+        "BTN_NORTH", "BTN_Y", "0134" -> "Y"
+        "BTN_TL", "0136" -> "L1"
+        "BTN_TR", "0137" -> "R1"
+        "BTN_TL2", "0138" -> "L2"
+        "BTN_TR2", "0139" -> "R2"
+        "BTN_THUMBL", "013d" -> "L3"
+        "BTN_THUMBR", "013e" -> "R3"
+        "BTN_START", "013b" -> "START"
+        "BTN_SELECT", "013a" -> "SELECT"
+        "BTN_DPAD_UP", "KEY_UP", "0220", "0067" -> "D-UP"
+        "BTN_DPAD_DOWN", "KEY_DOWN", "0221", "006c" -> "D-DOWN"
+        "BTN_DPAD_LEFT", "KEY_LEFT", "0222", "0069" -> "D-LEFT"
+        "BTN_DPAD_RIGHT", "KEY_RIGHT", "0223", "006a" -> "D-RIGHT"
+        else -> code.takeIf { it.startsWith("BTN_") || it.startsWith("KEY_") }
     }
 
     override fun injectTap(x: Float, y: Float) {
@@ -244,35 +248,3 @@ class InputUserService : IInputService.Stub() {
         val coords = activePointers[pointerId] ?: return
         coords.x = x; coords.y = y
         val ev = buildEvent(MotionEvent.ACTION_MOVE, SystemClock.uptimeMillis())
-        injectEvent(ev); ev.recycle()
-    }
-
-    @Synchronized
-    override fun pointerUp(pointerId: Int) {
-        if (!activePointers.containsKey(pointerId)) return
-        val action = if (activePointers.size == 1) MotionEvent.ACTION_UP else {
-            val sorted = activePointers.keys.sorted()
-            MotionEvent.ACTION_POINTER_UP or (sorted.indexOf(pointerId).coerceAtLeast(0) shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
-        }
-        val ev = buildEvent(action, SystemClock.uptimeMillis())
-        injectEvent(ev); ev.recycle()
-        activePointers.remove(pointerId)
-    }
-
-    private fun buildEvent(action: Int, eventTime: Long): MotionEvent {
-        val sorted = activePointers.keys.sorted()
-        val count = sorted.size
-        val props = Array(count) { i -> MotionEvent.PointerProperties().apply { id = sorted[i]; toolType = MotionEvent.TOOL_TYPE_FINGER } }
-        val coords = Array(count) { i -> activePointers[sorted[i]]!! }
-        return MotionEvent.obtain(downTime, eventTime, action, count, props, coords, 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
-    }
-
-    private fun injectEvent(event: InputEvent) {
-        try { injectInputEventMethod.invoke(inputManager, event, injectModeAsync) } catch (_: Exception) {}
-    }
-
-    override fun destroy() { activePointers.clear() }
-}
-EOF
-
-echo "✅ u10a_gamepad_input.sh done"
