@@ -1,6 +1,32 @@
 #!/usr/bin/env bash
 set -euo pipefail
-mkdir -p app/src/main/aidl/com/example/gamepadmapper app/src/main/java/com/example/gamepadmapper
+
+mkdir -p app/src/main/aidl/com/example/gamepadmapper
+mkdir -p app/src/main/java/com/example/gamepadmapper
+
+cat << 'EOF' > settings.gradle.kts
+pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories { google(); mavenCentral() }
+}
+rootProject.name = "GamepadMapper"
+include(":app")
+EOF
+
+cat << 'EOF' > build.gradle.kts
+plugins {
+    id("com.android.application") version "8.2.2" apply false
+    id("org.jetbrains.kotlin.android") version "1.9.22" apply false
+}
+EOF
+
+cat << 'EOF' > gradle.properties
+org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+android.useAndroidX=true
+kotlin.code.style=official
+android.nonTransitiveRClass=true
+EOF
 
 cat << 'EOF' > app/build.gradle.kts
 plugins {
