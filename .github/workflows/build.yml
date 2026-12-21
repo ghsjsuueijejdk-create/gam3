@@ -18,6 +18,11 @@ jobs:
           ./"$PART1"
           ./"$PART2"
 
+      - name: Fix Kotlin typos
+        run: |
+          sed -i 's/\.toMutableMap()/\.toMutableList()/g' app/src/main/java/com/example/gamepadmapper/Models.kt
+          sed -i 's/horizontalScrollBarEnabled/isHorizontalScrollBarEnabled/g' app/src/main/java/com/example/gamepadmapper/OverlayService.kt
+
       - name: Set custom app icon
         run: |
           if [ -f "icon.png" ]; then
