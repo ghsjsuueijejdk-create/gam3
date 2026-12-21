@@ -20,7 +20,7 @@ jobs:
 
       - name: Fix Kotlin typos
         run: |
-          sed -i 's/\.toMutableMap()/\.toMutableList()/g' app/src/main/java/com/example/gamepadmapper/Models.kt
+          sed -i 's/getAllProfiles()\.toMutableMap()/getAllProfiles().associateBy { it.packageName }.toMutableMap()/g' app/src/main/java/com/example/gamepadmapper/Models.kt
           sed -i 's/horizontalScrollBarEnabled/isHorizontalScrollBarEnabled/g' app/src/main/java/com/example/gamepadmapper/OverlayService.kt
 
       - name: Set custom app icon
