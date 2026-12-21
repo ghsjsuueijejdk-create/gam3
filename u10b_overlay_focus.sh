@@ -59,7 +59,8 @@ class OverlayService : Service() {
         var active: Boolean = false,
         var pointerId: Int = -1,
         var curX: Float = 0f,
-        var curY: Float = 0f
+        var curY: Float = 0f,
+        var lastMoveTime: Long = 0L
     )
 
     private var stickTickerRunning = false
@@ -207,6 +208,8 @@ class OverlayService : Service() {
 
     private fun handleGamepadAxis(axis: String, value: Float) {
         if (editMode) return
+        val svc = inputService ?: return
+
         if (axis == "HATX") {
             handleGamepadKey("D-LEFT", value < -0.5f)
             handleGamepadKey("D-RIGHT", value > 0.5f)
@@ -217,6 +220,7 @@ class OverlayService : Service() {
             handleGamepadKey("D-DOWN", value > 0.5f)
             return
         }
+
         if (axis == "L2" || axis == "R2") {
             val pressed = value > 0.35f
             val wasPressed = pressedTokens.contains(axis)
@@ -268,5 +272,3 @@ class OverlayService : Service() {
                 }
             } else if (st.active) {
                 val pid = st.pointerId
-                st.active = false
-                st.pointerId = -1
