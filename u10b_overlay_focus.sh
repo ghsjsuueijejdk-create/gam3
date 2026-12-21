@@ -1,227 +1,272 @@
 #!/usr/bin/env bash
 set -euo pipefail
+mkdir -p app/src/main/java/com/example/gamepadmapper
 
-python3 - << 'PYEOF'
-from pathlib import Path
-import sys
+cat << 'EOF' > app/src/main/java/com/example/gamepadmapper/OverlayService.kt
+package com.example.gamepadmapper
 
-p = Path("app/src/main/java/com/example/gamepadmapper/OverlayService.kt")
-t = p.read_text(encoding="utf-8")
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.content.ComponentName
+import android.content.Intent
+import android.content.ServiceConnection
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import rikka.shizuku.Shizuku
+import kotlin.math.abs
+import kotlin.math.hypot
 
-t = t.replace("    private var keyCatcherView: View? = null\n", "")
-t = t.replace("        bindInputUserService()\n        addKeyCatcher()\n        ensureBubbleView()\n",
-              "        bindInputUserService()\n        ensureBubbleView()\n")
-t = t.replace("        keyCatcherView?.let { runCatching { windowManager.removeView(it) } }\n        keyCatcherView = null\n\n", "")
+class OverlayService : Service() {
 
-start = t.find("    private inner class KeyCatcherView")
-end = t.find("    private fun ensureBubbleView()")
-if start == -1 or end == -1 or end <= start:
-    print("ERROR: KeyCatcher block not found"); sys.exit(1)
+    private lateinit var wm: WindowManager
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var toolbarView: View? = null
+    private var bubbleView: View? = null
+    private var settingsView: View? = null
 
-new_block = '''    private val gamepadCallback = object : IGamepadCallback.Stub() {
-        override fun onKeyEvent(token: String?, pressed: Boolean) {
-            if (token == null) return
-            try { onGamepadKeyToken(token, pressed) } catch (_: Exception) {}
+    private var editMode = true
+    private var toolbarMinimized = false
+    private val controls = mutableListOf<OverlayControl>()
+    private var selectedControl: OverlayControl? = null
+
+    private var inputService: IInputService? = null
+    private var shizukuBound = false
+
+    private val pressedTokens = mutableSetOf<String>()
+    private val axisValues = mutableMapOf<String, Float>()
+    private val activeKeyPointers = mutableMapOf<String, Int>()
+    private var nextPointerId = 10
+
+    private val stickStates = mutableMapOf<String, StickState>()
+    private data class StickState(
+        var active: Boolean = false,
+        var pointerId: Int = -1,
+        var curX: Float = 0f,
+        var curY: Float = 0f
+    )
+
+    private var stickTickerRunning = false
+    private val stickTicker = object : Runnable {
+        override fun run() {
+            if (!stickTickerRunning) return
+            updateAllSticks()
+            mainHandler.postDelayed(this, 16L)
         }
-        override fun onAxisEvent(axis: String?, value: Float) {
-            if (axis == null) return
-            try { onGamepadAxisEvent(axis, value) } catch (_: Exception) {}
-        }
-        override fun onGamepadConnection(connected: Boolean, name: String?) {}
     }
 
-    private fun onGamepadKeyToken(token: String, pressed: Boolean) {
-        if (pressed) {
-            if (capturingWidget != null) {
-                mainHandler.post { captureToken(token) }
-                return
-            }
-            keyTokens.add(token)
-        } else {
-            keyTokens.remove(token)
-        }
-        refreshControlStates()
-    }
-
-    private fun onGamepadAxisEvent(axis: String, value: Float) {
-        when (axis) {
-            "LX" -> gamepadLx = value
-            "LY" -> gamepadLy = value
-            "RX" -> gamepadRx = value
-            "RY" -> gamepadRy = value
-            "L2" -> {
-                val was = "L2" in axisTokens
-                updateAxisToken("L2", value > 0.5f)
-                if (!was && value > 0.5f && capturingWidget != null) mainHandler.post { captureToken("L2") }
-            }
-            "R2" -> {
-                val was = "R2" in axisTokens
-                updateAxisToken("R2", value > 0.5f)
-                if (!was && value > 0.5f && capturingWidget != null) mainHandler.post { captureToken("R2") }
-            }
-            "HATX" -> {
-                val wasL = "D-LEFT" in axisTokens
-                val wasR = "D-RIGHT" in axisTokens
-                updateAxisToken("D-LEFT", value < -0.5f)
-                updateAxisToken("D-RIGHT", value > 0.5f)
-                if (capturingWidget != null) {
-                    if (!wasL && value < -0.5f) mainHandler.post { captureToken("D-LEFT") }
-                    if (!wasR && value > 0.5f) mainHandler.post { captureToken("D-RIGHT") }
-                }
-            }
-            "HATY" -> {
-                val wasU = "D-UP" in axisTokens
-                val wasD = "D-DOWN" in axisTokens
-                updateAxisToken("D-UP", value < -0.5f)
-                updateAxisToken("D-DOWN", value > 0.5f)
-                if (capturingWidget != null) {
-                    if (!wasU && value < -0.5f) mainHandler.post { captureToken("D-UP") }
-                    if (!wasD && value > 0.5f) mainHandler.post { captureToken("D-DOWN") }
-                }
+    private val gamepadCallback = object : IGamepadCallback.Stub() {
+        override fun onKeyEvent(token: String, pressed: Boolean) {
+            mainHandler.post {
+                if (pressed) pressedTokens.add(token) else pressedTokens.remove(token)
+                handleGamepadKey(token, pressed)
+                refreshControlStates()
             }
         }
-        refreshControlStates()
+        override fun onAxisEvent(axis: String, value: Float) {
+            mainHandler.post {
+                axisValues[axis] = value
+                handleGamepadAxis(axis, value)
+                refreshControlStates()
+            }
+        }
+        override fun onGamepadConnection(connected: Boolean, name: String) {}
     }
 
-'''
-t = t[:start] + new_block + t[end:]
+    private val userServiceArgs by lazy {
+        Shizuku.UserServiceArgs(ComponentName(packageName, InputUserService::class.java.name))
+            .daemon(false)
+            .processNameSuffix("input")
+            .debuggable(false)
+            .version(1)
+    }
 
-old_conn = '''        override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
-            inputService = IInputService.Stub.asInterface(binder)
-            // Фикс: если геймпад уже был зажат до подключения — догоняем состояние
-            mainHandler.post { refreshControlStates() }
-        }'''
-new_conn = '''        override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
-            inputService = IInputService.Stub.asInterface(binder)
+    private val serviceConnection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+            inputService = IInputService.Stub.asInterface(service)
+            shizukuBound = true
             try {
                 inputService?.setGamepadCallback(gamepadCallback)
                 inputService?.startGamepadMonitor()
             } catch (_: Exception) {}
-            mainHandler.post { refreshControlStates() }
-        }'''
-if old_conn in t:
-    t = t.replace(old_conn, new_conn)
-else:
-    old_conn2 = '''        override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
-            inputService = IInputService.Stub.asInterface(binder)
-            mainHandler.post { refreshControlStates() }
-        }'''
-    if old_conn2 in t:
-        t = t.replace(old_conn2, new_conn)
-    else:
-        print("ERROR: serviceConnection block not found"); sys.exit(1)
+        }
+        override fun onServiceDisconnected(name: ComponentName?) {
+            inputService = null
+            shizukuBound = false
+        }
+    }
 
-cap_old = t.find("    private inner class CapsuleLayout")
-start2 = cap_old if cap_old != -1 else t.find("    private fun showCapsule() {")
-end2 = t.find("    private fun removeCapsule() {")
-if start2 == -1 or end2 == -1 or end2 <= start2:
-    print("ERROR: showCapsule block not found"); sys.exit(1)
+    override fun onBind(intent: Intent?): IBinder? = null
 
-capsule_block = '''    private inner class CapsuleLayout(context: Context) : LinearLayout(context) {
-        private var downRawX = 0f
-        private var downRawY = 0f
-        private var lastRawX = 0f
-        private var lastRawY = 0f
-        private var dragging = false
-        private val touchSlop = android.view.ViewConfiguration.get(context).scaledTouchSlop
-        var onDrag: ((dx: Float, dy: Float) -> Unit)? = null
+    override fun onCreate() {
+        super.onCreate()
+        wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        startForegroundNotification()
+        bindShizuku()
+        loadPreset()
+        createToolbar()
+        rebuildControls()
+        startStickTicker()
+    }
 
-        override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
-            when (ev.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    downRawX = ev.rawX; downRawY = ev.rawY; lastRawX = ev.rawX; lastRawY = ev.rawY; dragging = false
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    val dx = ev.rawX - downRawX; val dy = ev.rawY - downRawY
-                    if (!dragging && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
-                        dragging = true; lastRawX = ev.rawX; lastRawY = ev.rawY; return true
+    override fun onDestroy() {
+        stickTickerRunning = false
+        mainHandler.removeCallbacks(stickTicker)
+        releaseAllActiveTouches()
+        removeAllViews()
+        unbindShizuku()
+        super.onDestroy()
+    }
+
+    private fun startForegroundNotification() {
+        val chId = "gamepad_overlay_ch"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val ch = NotificationChannel(chId, "Gamepad Overlay", NotificationManager.IMPORTANCE_LOW)
+            (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).createNotificationChannel(ch)
+        }
+        val notif = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, chId)
+        } else {
+            @Suppress("DEPRECATION") Notification.Builder(this)
+        }.setContentTitle("Gamepad Mapper активен")
+            .setContentText("Оверлей работает")
+            .setSmallIcon(android.R.drawable.ic_media_play)
+            .build()
+        startForeground(101, notif)
+    }
+
+    private fun bindShizuku() {
+        try {
+            if (Shizuku.pingBinder() && Shizuku.checkSelfPermission() == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                Shizuku.bindUserService(userServiceArgs, serviceConnection)
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun unbindShizuku() {
+        try {
+            if (shizukuBound) {
+                inputService?.setGamepadCallback(null)
+                Shizuku.unbindUserService(userServiceArgs, serviceConnection, true)
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun overlayType(): Int =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    private fun startStickTicker() {
+        if (stickTickerRunning) return
+        stickTickerRunning = true
+        mainHandler.post(stickTicker)
+    }
+
+    private fun handleGamepadKey(token: String, pressed: Boolean) {
+        if (editMode) return
+        val svc = inputService ?: return
+        val matching = controls.filter { it.type == ControlType.BUTTON && it.binding.equals(token, ignoreCase = true) }
+        if (matching.isEmpty()) return
+
+        if (pressed) {
+            for (c in matching) {
+                val key = "${c.id}:$token"
+                if (activeKeyPointers.containsKey(key)) continue
+                val pid = allocatePointerId()
+                activeKeyPointers[key] = pid
+                val sx = c.x + c.size / 2f
+                val sy = c.y + c.size / 2f
+                try { svc.pointerDown(pid, sx, sy) } catch (_: Exception) {}
+            }
+        } else {
+            for (c in matching) {
+                val key = "${c.id}:$token"
+                val pid = activeKeyPointers.remove(key) ?: continue
+                try { svc.pointerUp(pid) } catch (_: Exception) {}
+            }
+        }
+    }
+
+    private fun handleGamepadAxis(axis: String, value: Float) {
+        if (editMode) return
+        if (axis == "HATX") {
+            handleGamepadKey("D-LEFT", value < -0.5f)
+            handleGamepadKey("D-RIGHT", value > 0.5f)
+            return
+        }
+        if (axis == "HATY") {
+            handleGamepadKey("D-UP", value < -0.5f)
+            handleGamepadKey("D-DOWN", value > 0.5f)
+            return
+        }
+        if (axis == "L2" || axis == "R2") {
+            val pressed = value > 0.35f
+            val wasPressed = pressedTokens.contains(axis)
+            if (pressed && !wasPressed) {
+                pressedTokens.add(axis)
+                handleGamepadKey(axis, true)
+            } else if (!pressed && wasPressed) {
+                pressedTokens.remove(axis)
+                handleGamepadKey(axis, false)
+            }
+        }
+    }
+
+    private fun updateAllSticks() {
+        if (editMode) return
+        val svc = inputService ?: return
+        val sticks = controls.filter { it.type == ControlType.STICK }
+        for (c in sticks) {
+            val isRight = c.binding.equals("RS", ignoreCase = true) || c.binding.equals("R", ignoreCase = true)
+            val rawX = axisValues[if (isRight) "RX" else "LX"] ?: 0f
+            val rawY = axisValues[if (isRight) "RY" else "LY"] ?: 0f
+            val dz = c.deadzone.coerceIn(0f, 0.8f)
+            val mag = hypot(rawX.toDouble(), rawY.toDouble()).toFloat()
+
+            val st = stickStates.getOrPut(c.id) { StickState() }
+            val centerX = c.x + c.size / 2f
+            val centerY = c.y + c.size / 2f
+            val radius = (c.size / 2f) * c.sensitivity.coerceIn(0.2f, 2.5f)
+
+            if (mag > dz) {
+                val scaled = ((mag - dz) / (1f - dz)).coerceIn(0f, 1f)
+                val nx = (rawX / mag) * scaled
+                val ny = (rawY / mag) * scaled
+                val tx = centerX + nx * radius
+                val ty = centerY + ny * radius
+
+                if (!st.active) {
+                    st.active = true
+                    st.pointerId = allocatePointerId()
+                    st.curX = tx
+                    st.curY = ty
+                    try { svc.pointerDown(st.pointerId, tx, ty) } catch (_: Exception) {}
+                } else {
+                    if (abs(tx - st.curX) > 0.5f || abs(ty - st.curY) > 0.5f) {
+                        st.curX = tx
+                        st.curY = ty
+                        try { svc.pointerMove(st.pointerId, tx, ty) } catch (_: Exception) {}
                     }
                 }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> dragging = false
-            }
-            return super.onInterceptTouchEvent(ev)
-        }
-
-        override fun onTouchEvent(event: MotionEvent): Boolean {
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { lastRawX = event.rawX; lastRawY = event.rawY; return true }
-                MotionEvent.ACTION_MOVE -> {
-                    val dx = event.rawX - lastRawX; val dy = event.rawY - lastRawY
-                    lastRawX = event.rawX; lastRawY = event.rawY
-                    onDrag?.invoke(dx, dy); return true
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> return true
-            }
-            return super.onTouchEvent(event)
-        }
-    }
-
-    private fun showCapsule() {
-        if (capsuleView != null) return
-        val root = CapsuleLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(8), dp(6), dp(8), dp(6))
-            background = roundedRectDrawable(Color.parseColor("#E6141820"), Color.parseColor("#7700E5FF"), 26)
-        }
-
-        fun addBtn(label: String, color: Int, onClick: () -> Unit) {
-            val tv = TextView(this).apply {
-                text = label
-                textSize = 13f
-                typeface = Typeface.DEFAULT_BOLD
-                setTextColor(color)
-                gravity = Gravity.CENTER
-                setPadding(dp(8), 0, dp(8), 0)
-                background = roundedRectDrawable(Color.parseColor("#33212B3D"), Color.parseColor("#5500E5FF"), 14)
-                setOnClickListener { onClick() }
-            }
-            val isIcon = label.length <= 2 && label != "+L" && label != "+R"
-            val lp = LinearLayout.LayoutParams(if (isIcon) dp(44) else ViewGroup.LayoutParams.WRAP_CONTENT, dp(44)).apply {
-                marginEnd = dp(4)
-            }
-            root.addView(tv, lp)
-        }
-
-        addBtn("+Кнопка", textPrimary) { addNewButton() }
-        addBtn("+L", textPrimary) { addNewStick("left_stick") }
-        addBtn("+R", textPrimary) { addNewStick("right_stick") }
-        addBtn("⚙", neonCyan) { showSettingsPopup() }
-        addBtn("✓", neonGreen) {
-            saveCurrentProfile(silent = true)
-            setMode(Mode.PLAY)
-            Toast.makeText(this, "Раскладка сохранена", Toast.LENGTH_SHORT).show()
-        }
-        addBtn("—", neonCyan) { setMode(Mode.PLAY) }
-
-        val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            x = dp(8)
-            y = dp(16)
-        }
-
-        root.onDrag = { dx, dy ->
-            params.x = (params.x + dx.toInt()).coerceIn(0, max(0, screenW() - root.width))
-            params.y = (params.y + dy.toInt()).coerceIn(0, max(0, screenH() - root.height))
-            runCatching { windowManager.updateViewLayout(root, params) }
-        }
-
-        windowManager.addView(root, params)
-        capsuleView = root
-        root.post {
-            params.x = ((screenW() - root.width) / 2).coerceAtLeast(0)
-            runCatching { windowManager.updateViewLayout(root, params) }
-        }
-    }
-
-'''
-t = t[:start2] + capsule_block + t[end2:]
-p.write_text(t, encoding="utf-8")
-print("u10b: OverlayService patched OK")
-PYEOF
+            } else if (st.active) {
+                val pid = st.pointerId
+                st.active = false
+                st.pointerId = -1
